@@ -25,10 +25,40 @@ inputs:
     required: false
     description: "Role duration in seconds (default: 6 hours, 1 hour for OIDC/specified aws-session-token)"
     default: '3600'
+  isolate-credentials:
+    required: false
+    description: >-
+      Write the profile to a job-local AWS config/credentials file instead of
+      the runner's shared ~/.aws, exporting AWS_CONFIG_FILE and
+      AWS_SHARED_CREDENTIALS_FILE for the rest of the job. On long-lived
+      self-hosted runners the shared files accumulate profiles whose STS
+      sessions expire within hours, so later jobs pick up dead credentials
+      (DEVX-1941). Isolation makes only this job's credentials visible.
+      Idempotent: a second isolated call in the same job reuses the same files,
+      so multiple profiles stay visible together.
+    default: 'false'
 
 runs:
   using: "composite"
   steps:
+  - name: Isolate AWS config files to this job
+    if: ${{ inputs.isolate-credentials == 'true' }}
+    shell: bash
+    run: |
+      # Idempotent across multiple invocations in one job: reuse the files an
+      # earlier isolated call (or the workflow itself) already exported, so
+      # profiles written by both calls stay visible together.
+      if [ -n "$AWS_CONFIG_FILE" ] && [ -n "$AWS_SHARED_CREDENTIALS_FILE" ]; then
+        echo "AWS config files already set ($AWS_CONFIG_FILE) — reusing"
+      else
+        profile_dir=$(mktemp -d "$RUNNER_TEMP/aws-profile.XXXXXX")
+        {
+          echo "AWS_CONFIG_FILE=$profile_dir/config"
+          echo "AWS_SHARED_CREDENTIALS_FILE=$profile_dir/credentials"
+        } >> "$GITHUB_ENV"
+        echo "Isolated AWS config files to $profile_dir"
+      fi
+
   - name: Configure AWS Credentials
     # CURRENTLY CHANGING THIS BREAKS THINGS IN CLOUD INFRA LEGACY!!!
     uses: aws-actions/configure-aws-credentials@v2
